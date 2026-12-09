@@ -166,8 +166,12 @@ voice. The 1B model is a little faster.
 ## The face
 
 The window shows a web page (served only on your own machine at
-http://127.0.0.1:8765) with an animated still portrait. Pictures are not part of
-the repository: you supply your own.
+http://127.0.0.1:8765) with an animated still portrait.
+
+**The included portraits** (`web/portrait/`) are two invented characters generated
+with ChatGPT. They depict no real person, and any resemblance to one is
+coincidence. The files keep the generator's provenance label, and the face is
+captioned "AI character". Replace them with your own pictures if you like.
 
 **Use only a generated, invented person, or someone who has clearly agreed.**
 Do not animate a real person's photo without their permission.
@@ -326,8 +330,9 @@ Source layout:
   say aloud. Turn it off with `MUMAN_LOG=off`, or delete the `logs` folder.
 - **Camera:** pictures are analysed by macOS Vision and never saved or sent, and
   the camera is only opened with `--camera`.
-- **Git:** the log, portraits, models and `.venv` are excluded from the
-  repository, so cloning or pushing never includes them.
+- **Git:** the log, models and `.venv` are excluded from the repository, so
+  cloning or pushing never includes them. The portraits are included (see
+  [The face](#the-face)).
 
 ## Development
 
