@@ -1,0 +1,292 @@
+//! Splits streamed text into sentences and speaks them with the Kokoro neural
+//! voice, or macOS `say` if that is unavailable.
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::emotion::Feeling;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voice {
+    Female,
+    Male,
+}
+
+impl Voice {
+    fn neural_name(self) -> &'static str {
+        match self {
+            Voice::Female => "af_heart",
+            Voice::Male => "am_michael",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Voice::Female => "Samantha",
+            Voice::Male => "Daniel",
+        }
+    }
+}
+
+/// Removes and returns the first complete sentence in `buffer`, if any.
+pub fn next_sentence(buffer: &mut String) -> Option<String> {
+    let end = buffer.char_indices().find_map(|(i, c)| {
+        let after = &buffer[i + c.len_utf8()..];
+        // Punctuation counts only when followed by space, so "3.5" stays whole.
+        let ends = c == '\n' || (".!?".contains(c) && after.starts_with(char::is_whitespace));
+        ends.then_some(i + c.len_utf8())
+    })?;
+    let sentence: String = buffer.drain(..end).collect();
+    Some(sentence.trim().to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub voice: Voice,
+    /// False with `--speakers`: do not listen while talking.
+    pub interrupt: bool,
+}
+
+impl Options {
+    pub fn from_args(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut options = Options { voice: Voice::Female, interrupt: true };
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--speakers" => options.interrupt = false,
+                "--voice" => match args.next().as_deref() {
+                    Some("female") => options.voice = Voice::Female,
+                    Some("male") => options.voice = Voice::Male,
+                    _ => return Err(USAGE.into()),
+                },
+                _ => return Err(USAGE.into()),
+            }
+        }
+        Ok(options)
+    }
+}
+
+const USAGE: &str = "usage: muman [--voice female|male] [--speakers]";
+
+/// The running `tts.py` process that holds the neural voice model.
+struct Neural {
+    child: Child,
+    replies: BufReader<ChildStdout>,
+}
+
+impl Neural {
+    fn start() -> io::Result<Self> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut child = Command::new(root.join(".venv/bin/python"))
+            .arg(root.join("tts.py"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let replies = BufReader::new(child.stdout.take().expect("stdout is piped"));
+        Ok(Self { child, replies })
+    }
+
+    fn synthesise(&mut self, request: &str) -> io::Result<()> {
+        let stdin = self.child.stdin.as_mut().expect("stdin is piped");
+        writeln!(stdin, "{request}")?;
+        let mut answer = String::new();
+        self.replies.read_line(&mut answer)?;
+        if answer.trim() == "ok" {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("neural voice: {}", answer.trim())))
+        }
+    }
+}
+
+static NEURAL: Mutex<Option<Neural>> = Mutex::new(None);
+
+/// One sentence, ready to be played.
+pub enum Clip {
+    Neural(PathBuf),
+    /// The neural voice failed, so `say` will speak the text directly.
+    System(String),
+}
+
+/// Used by tests so they make no sound.
+pub static MUTED: AtomicBool = AtomicBool::new(false);
+static CLIPS: AtomicU64 = AtomicU64::new(0);
+
+fn synthesise_neural(text: &str, voice: Voice, feeling: Feeling) -> io::Result<PathBuf> {
+    let name = format!(
+        "muman-voice-{}-{}.wav",
+        std::process::id(),
+        CLIPS.fetch_add(1, Ordering::Relaxed)
+    );
+    let out = std::env::temp_dir().join(name);
+    let request = json!({ "text": text, "voice": voice.neural_name(),
+        "speed": feeling.speed(), "out": out });
+
+    let mut worker = NEURAL.lock().unwrap_or_else(|e| e.into_inner());
+    if worker.is_none() {
+        *worker = Some(Neural::start()?);
+    }
+    let made = worker.as_mut().expect("just started").synthesise(&request.to_string());
+    if made.is_err() {
+        *worker = None; // start afresh next time
+    }
+    made.map(|_| out)
+}
+
+/// Turns text into a clip. Runs ahead of playback to avoid gaps.
+pub fn synthesise(text: &str, voice: Voice, feeling: Feeling) -> Clip {
+    synthesise_neural(text, voice, feeling).map(Clip::Neural).unwrap_or_else(|e| {
+        eprintln!("{e}; using `say`");
+        Clip::System(text.to_string())
+    })
+}
+
+impl Clip {
+    pub fn engine(&self) -> &'static str {
+        match self {
+            Clip::Neural(_) => "neural",
+            Clip::System(_) => "say",
+        }
+    }
+
+    /// Plays until finished, or stops as soon as `cancelled` returns true.
+    /// Returns false if it was stopped.
+    pub fn play(
+        &self,
+        voice: Voice,
+        feeling: Feeling,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<bool> {
+        if cancelled() {
+            return Ok(false);
+        }
+        if MUTED.load(Ordering::Relaxed) {
+            return Ok(true);
+        }
+        let (rate, pitch, volume) = feeling.delivery();
+        let child = match self {
+            Clip::Neural(path) => {
+                Command::new("afplay").arg("-v").arg(volume.to_string()).arg(path).spawn()?
+            }
+            Clip::System(text) => {
+                // "[[" starts a command to `say`, so remove any the model produced.
+                let text =
+                    format!("[[pbas {pitch}]] [[volm {volume}]] {}", text.replace("[[", ""));
+                // Text goes through stdin so it can never be read as an option.
+                let mut child = Command::new("say")
+                    .args(["-v", voice.name(), "-r", &rate.to_string()])
+                    .stdin(Stdio::piped())
+                    .spawn()?;
+                child.stdin.take().expect("stdin is piped").write_all(text.as_bytes())?;
+                child
+            }
+        };
+        wait_or_stop(child, cancelled)
+    }
+}
+
+impl Drop for Clip {
+    fn drop(&mut self) {
+        if let Clip::Neural(path) = self {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn wait_or_stop(mut child: Child, cancelled: impl Fn() -> bool) -> io::Result<bool> {
+    while child.try_wait()?.is_none() {
+        if cancelled() {
+            child.kill()?;
+            child.wait()?;
+            return Ok(false);
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    Ok(true)
+}
+
+/// Loads the neural voice early so the first reply is not delayed.
+pub fn warm_up() {
+    let mut worker = NEURAL.lock().unwrap_or_else(|e| e.into_inner());
+    match Neural::start() {
+        Ok(neural) => *worker = Some(neural),
+        Err(e) => eprintln!("neural voice unavailable, using `say`: {e}"),
+    }
+}
+
+/// Speaks and returns when finished. Falls back to `say` if the neural voice fails.
+/// Removes the first clause (up to a comma) if it is long enough to say alone.
+/// Used for the opening of a reply, so sound starts sooner.
+pub fn next_clause(buffer: &mut String) -> Option<String> {
+    const MIN: usize = 25;
+    let end = buffer.match_indices(", ").map(|(i, _)| i + 1).find(|&end| end >= MIN)?;
+    // A sentence that ends before the comma is handled by `next_sentence`.
+    if buffer[..end].contains(['.', '!', '?', '\n']) {
+        return None;
+    }
+    let clause: String = buffer.drain(..end).collect();
+    Some(clause.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs `.venv` and the Kokoro model files. Writes audio but plays nothing.
+    #[test]
+    #[ignore]
+    fn neural_voice_synthesises() {
+        let mut neural = Neural::start().unwrap();
+        let out = std::env::temp_dir().join("muman-voice-test.wav");
+        for voice in [Voice::Female, Voice::Male] {
+            let request = json!({ "text": "Hello there.", "voice": voice.neural_name(),
+                "speed": Feeling::Gentle.speed(), "out": out });
+            neural.synthesise(&request.to_string()).unwrap();
+            assert!(std::fs::metadata(&out).unwrap().len() > 10_000);
+            std::fs::remove_file(&out).unwrap();
+        }
+    }
+
+    #[test]
+    fn playback_stops_when_cancelled() {
+        let child = Command::new("sleep").arg("5").spawn().unwrap();
+        let start = std::time::Instant::now();
+        assert!(!wait_or_stop(child, || true).unwrap());
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn flags() {
+        let parse = |a: &[&str]| Options::from_args(a.iter().map(|s| s.to_string()));
+        assert_eq!(parse(&[]), Ok(Options { voice: Voice::Female, interrupt: true }));
+        assert_eq!(
+            parse(&["--speakers", "--voice", "male"]),
+            Ok(Options { voice: Voice::Male, interrupt: false })
+        );
+        assert!(parse(&["--voice", "robot"]).is_err());
+    }
+
+    #[test]
+    fn opening_clause_must_be_long_enough() {
+        let mut short = String::from("Well, ");
+        assert_eq!(next_clause(&mut short), None);
+        let mut long = String::from("Water freezes when it gets very cold, usually at");
+        assert_eq!(next_clause(&mut long).unwrap(), "Water freezes when it gets very cold,");
+        assert_eq!(long.trim(), "usually at");
+    }
+
+    #[test]
+    fn splits_on_sentence_ends_only() {
+        let mut text = String::from("Version 3.5 is out. Really? Yes");
+        assert_eq!(next_sentence(&mut text).unwrap(), "Version 3.5 is out.");
+        assert_eq!(next_sentence(&mut text).unwrap(), "Really?");
+        assert_eq!(next_sentence(&mut text), None);
+        assert_eq!(text.trim(), "Yes");
+    }
+}
