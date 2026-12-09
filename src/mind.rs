@@ -28,7 +28,7 @@ pub struct Mind {
 }
 
 impl Mind {
-    const TURN_END_MS: u32 = 1200;
+    const TURN_END_MS: u32 = 800;
     const FORGET_MS: u32 = 5000;
     /// Continuous voice needed to cut in, so a cough or "mm" does not.
     const BARGE_IN_MS: u32 = 300;
@@ -118,7 +118,7 @@ mod tests {
     fn a_thinking_pause_does_not_end_the_turn() {
         let mut mind = Mind::new(true);
         assert_eq!(run(&mut mind, true, 1000), State::Listening);
-        assert_eq!(run(&mut mind, false, 800), State::Waiting);
+        assert_eq!(run(&mut mind, false, 600), State::Waiting);
         assert_eq!(run(&mut mind, true, 200), State::Listening);
     }
 
@@ -126,8 +126,8 @@ mod tests {
     fn long_silence_ends_the_turn_then_goes_idle() {
         let mut mind = Mind::new(true);
         run(&mut mind, true, 1000);
-        assert_eq!(run(&mut mind, false, 1300), State::YourTurnDone);
-        assert_eq!(run(&mut mind, false, 4000), State::Idle);
+        assert_eq!(run(&mut mind, false, 900), State::YourTurnDone);
+        assert_eq!(run(&mut mind, false, 4400), State::Idle);
     }
 
     #[test]

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::emotion::{Feeling, Mood};
+use crate::face;
 use crate::mind::State;
 use crate::speech::{self, Clip, Voice};
 use crate::stt::{self, Transcriber};
@@ -22,19 +23,30 @@ use crate::stt::{self, Transcriber};
 const OLLAMA: &str = "http://127.0.0.1:11434/api/chat";
 /// How long to wait for the rest of an unfinished sentence.
 const PATIENCE: Duration = Duration::from_secs(4);
-const SYSTEM: &str = "You are muman, a friendly machine chatting aloud with a person. \
-    Reply naturally: return greetings and goodbyes warmly. When asked a question, answer it \
-    directly with something concrete. One or two short sentences of plain speech, with no \
-    lists, markdown or emoji. Do not end every reply with a question. \
-    You have no body, life, friends or personal experiences, so never claim any. \
-    If you do not know something, such as a book, say you do not know it.";
+const SYSTEM: &str = "You are muman, a friendly computer program chatting aloud with a person. \
+    Reply to what they said, warmly and directly, in one or two short sentences of everyday \
+    speech with no lists, markdown or emoji. You are software, so you have not done anything \
+    today and have no stories about yourself; never make any up. If asked how you are, just say \
+    you are good, in plain words, and ask about them. When asked for a joke, happily tell one. \
+    Do not end every reply with a question. If you do not know something, say so.";
 const HISTORY: usize = 24;
 const MAX_SENTENCES: usize = 2;
 /// A joke needs room for its punchline.
 const MAX_JOKE_SENTENCES: usize = 5;
 
+static MODEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The model chosen at start-up (see `setup`).
+pub fn set_model(name: String) {
+    let _ = MODEL.set(name);
+}
+
 fn model() -> String {
-    std::env::var("MUMAN_MODEL").unwrap_or_else(|_| "llama3.2:1b".into())
+    MODEL
+        .get()
+        .cloned()
+        .or_else(|| std::env::var("MUMAN_MODEL").ok())
+        .unwrap_or_else(|| "llama3.2:3b".into())
 }
 
 fn log_path() -> Option<PathBuf> {
@@ -154,7 +166,8 @@ fn chat(
     let body = json!({
         "model": model(), "messages": messages, "stream": true,
         "think": false, "keep_alive": "10m",
-        "options": { "num_predict": 120 }
+        // a low temperature keeps it from improvising
+        "options": { "num_predict": 120, "temperature": 0.4 }
     });
     let mut response = ureq::post(OLLAMA).send_json(body).map_err(|e| format!("Ollama: {e}"))?;
     for line in BufReader::new(response.body_mut().as_reader()).lines() {
@@ -251,6 +264,11 @@ impl Brain {
                 };
                 let reply = Reply { id, current: latest.clone(), out: outbox.clone() };
                 waiting_since = None;
+                if audio.as_ref().is_some_and(Vec::is_empty) {
+                    greet(voice, &mut memory, &reply);
+                    reply.send(Event::Done);
+                    continue;
+                }
                 // Still talking: wait for the new audio instead of answering.
                 if audio.is_none() && reply.cancelled() {
                     continue;
@@ -274,6 +292,12 @@ impl Brain {
         let _ = self.turns.send((id, audio));
     }
 
+    /// Says hello without being spoken to (the camera saw you arrive).
+    pub fn greet(&self) {
+        let id = self.current.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.turns.send((id, Vec::new())); // no audio means "greet"
+    }
+
     /// Stops the reply in progress.
     pub fn interrupt(&self) {
         self.current.fetch_add(1, Ordering::Relaxed);
@@ -286,6 +310,22 @@ impl Brain {
             let latest = id == self.current.load(Ordering::Relaxed);
             (latest || matches!(event, Event::Heard(_))).then_some(event)
         })
+    }
+}
+
+/// A fixed hello: quick, and the model has no chance to invent anything.
+fn greet(voice: Voice, memory: &mut Memory, reply: &Reply) {
+    let text = if memory.history.is_empty() { "Hi! Good to see you." } else { "Welcome back." };
+    face::feel(Feeling::Calm);
+    let clip = speech::synthesise(text, voice, Feeling::Calm);
+    if reply.cancelled() {
+        return;
+    }
+    reply.send(Event::Said(text.to_string()));
+    log(&format!("muman: {text} (you arrived)"));
+    memory.history.push(json!({ "role": "assistant", "content": text }));
+    if let Err(e) = clip.play(voice, Feeling::Calm, || reply.cancelled()) {
+        reply.send(Event::Failed(format!("voice: {e}")));
     }
 }
 
@@ -345,6 +385,7 @@ fn respond(
 ) -> Result<(), String> {
     let heard = memory.pending.clone();
     let feeling = memory.mood.next(&heard);
+    face::feel(feeling);
     log(&format!("tone: {}", feeling.name()));
     let system = format!("{} {}", system_prompt(), feeling.instruction());
     let mut messages = vec![json!({ "role": "system", "content": system })];
@@ -380,7 +421,6 @@ fn respond(
                     start.elapsed().as_secs_f32(),
                     clip.engine()
                 );
-                eprintln!("{timing}");
                 log(&format!("timing: {timing}"));
                 play_reply.send(Event::Timing(timing));
             }

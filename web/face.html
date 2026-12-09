@@ -1,0 +1,125 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>muman</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #10121a; color: #aab; font: 15px system-ui, sans-serif; }
+  svg { width: 100%; height: calc(100% - 40px); }
+  #status { text-align: center; height: 40px; }
+</style>
+<svg viewBox="-200 -230 400 460" aria-label="muman's face">
+  <g id="head">
+    <path id="longHair" d="M-135 -60 C-150 -215 150 -215 135 -60 C150 40 140 120 170 175 Q110 200 70 160 L-70 160 Q-110 200 -170 175 C-140 120 -150 40 -135 -60Z" fill="#2c2430"/>
+    <path d="M-62 120 L-62 190 Q0 215 62 190 L62 120Z" fill="#c99a7c"/>
+    <ellipse id="earL" cx="-128" cy="8" rx="16" ry="30" fill="#d8a888"/>
+    <ellipse id="earR" cx="128" cy="8" rx="16" ry="30" fill="#d8a888"/>
+    <path d="M0 -170 C95 -170 132 -95 128 -5 C124 85 70 160 0 160 C-70 160 -124 85 -128 -5 C-132 -95 -95 -170 0 -170Z" fill="#e6b999"/>
+    <path d="M-132 -20 C-150 -140 -80 -200 5 -197 C95 -196 150 -135 132 -20 C120 -75 104 -105 72 -122 C20 -92 -50 -88 -102 -106 C-118 -85 -126 -55 -132 -20Z" fill="#2c2430"/>
+    <ellipse id="blushL" cx="-78" cy="48" rx="22" ry="11" fill="#e07a72"/>
+    <ellipse id="blushR" cx="78" cy="48" rx="22" ry="11" fill="#e07a72"/>
+    <path id="browL" fill="none" stroke="#2c2430" stroke-width="8" stroke-linecap="round"/>
+    <path id="browR" fill="none" stroke="#2c2430" stroke-width="8" stroke-linecap="round"/>
+    <g id="eyes">
+      <path id="eyeL" fill="#fff"/><path id="eyeR" fill="#fff"/>
+      <circle id="irisL" r="11" fill="#4a3528"/><circle id="irisR" r="11" fill="#4a3528"/>
+      <circle id="glintL" r="3.5" fill="#fff"/><circle id="glintR" r="3.5" fill="#fff"/>
+      <path id="lidL" fill="none" stroke="#5a3b34" stroke-width="3.5" stroke-linecap="round"/>
+      <path id="lidR" fill="none" stroke="#5a3b34" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+    <path d="M-4 5 Q-16 48 -2 52 Q8 56 14 48" fill="none" stroke="#b9876b" stroke-width="4" stroke-linecap="round"/>
+    <path id="mouth" fill="#5b2328" stroke="#b05a58" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+</svg>
+<div id="status">connecting…</div>
+<script>
+const $ = id => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+// ?demo=speaking&feeling=excited shows one pose without muman running.
+let now = { state: query.get('demo') || 'idle', feeling: query.get('feeling') || 'calm',
+            attention: 0.5, level: 0,
+            voice: query.get('voice') || 'female', mouth: query.get('demo') === 'speaking' ? 0.7 : 0 };
+let connected = query.has('demo');
+
+async function poll() {
+  try { now = await (await fetch('/state', { cache: 'no-store' })).json(); connected = true; }
+  catch { connected = false; now = { ...now, state: 'idle', mouth: 0 }; }
+  setTimeout(poll, connected ? 40 : 1000);
+}
+if (!query.has('demo')) poll();
+
+// Named like common face "blendshapes", so a 3D head can use the same values later.
+const face = { jawOpen: 0, smile: 0.2, browUp: 0, browInnerUp: 0, eyeWide: 0,
+               gazeX: 0, gazeY: 0, tilt: 0, nod: 0 };
+const moods = {
+  calm:    { smile: 0.25, browUp: 0,   browInnerUp: 0,   eyeWide: 0 },
+  gentle:  { smile: 0.12, browUp: 0,   browInnerUp: 1,   eyeWide: -0.15 },
+  excited: { smile: 1,    browUp: 0.9, browInnerUp: 0,   eyeWide: 0.4 },
+  playful: { smile: 0.85, browUp: 0.4, browInnerUp: 0,   eyeWide: 0.1 },
+};
+let blinkAt = 2, last = performance.now();
+
+function targets(t) {
+  const replying = now.state === 'thinking' || now.state === 'speaking';
+  const aim = { ...(replying ? moods[now.feeling] : moods.calm),
+                jawOpen: now.mouth, gazeX: 0, gazeY: 0, tilt: 0, nod: 0 };
+  if (now.state === 'listening') {
+    aim.eyeWide += 0.25; aim.browUp += 0.25; aim.tilt = 4;
+    aim.nod = Math.max(0, Math.sin(t * 2.1)) ** 8 * 7;   // an occasional small nod
+  } else if (now.state === 'waiting' || now.state === 'my turn') {
+    aim.tilt = 5; aim.browUp += 0.2;
+  } else if (now.state === 'thinking') {
+    aim.gazeX = 0.8; aim.gazeY = -0.8; aim.tilt = -4;
+  } else if (now.state === 'speaking') {
+    aim.nod = Math.sin(t * 1.7) * 2;
+  } else {
+    aim.gazeX = Math.sin(t * 0.37) * 0.35;               // idle glancing about
+  }
+  return aim;
+}
+
+function eye(side, x, open) {
+  const h = 17 * open, y = -18;
+  $('eye' + side).setAttribute('d', `M${x-25} ${y} Q${x} ${y-h*1.5} ${x+25} ${y} Q${x} ${y+h} ${x-25} ${y}Z`);
+  $('lid' + side).setAttribute('d', `M${x-25} ${y} Q${x} ${y-h*1.5} ${x+25} ${y}`);
+  const ix = x + face.gazeX * 9, iy = y - 1 + face.gazeY * 5, seen = open > 0.35 ? 1 : 0;
+  for (const [id, dx, dy] of [['iris', 0, 0], ['glint', 4, -4]]) {
+    $(id + side).setAttribute('cx', ix + dx); $(id + side).setAttribute('cy', iy + dy);
+    $(id + side).style.opacity = seen;
+  }
+}
+
+function brow(side, x, inward) {
+  const y = -55 - face.browUp * 10, inner = y - face.browInnerUp * 14, outer = y + face.browInnerUp * 4;
+  $('brow' + side).setAttribute('d',
+    `M${x - 28*inward} ${outer} Q${x} ${y - 10} ${x + 26*inward} ${inner}`);
+}
+
+function draw(time) {
+  const dt = Math.min(0.1, (time - last) / 1000), t = time / 1000;
+  last = time;
+  const aim = targets(t);
+  for (const key in face) {
+    const speed = key === 'jawOpen' ? 28 : 6;
+    face[key] += (aim[key] - face[key]) * (query.has('demo') ? 1 : Math.min(1, speed * dt));
+  }
+  if (t > blinkAt + 0.16) blinkAt = t + 2 + Math.random() * 4;
+  const blink = t > blinkAt && !query.has('demo') ? 0.08 : 1;
+  const open = Math.max(0.08, (1 + face.eyeWide * 0.35 - face.smile * 0.12) * blink);
+  eye('L', -52, open); eye('R', 52, open);
+  brow('L', -54, 1); brow('R', 54, -1);
+
+  const w = 38 + face.smile * 14 - face.jawOpen * 6, y = 92;
+  const corner = y - face.smile * 14, gap = face.jawOpen * 34;
+  $('mouth').setAttribute('d',
+    `M${-w} ${corner} Q0 ${y + face.smile*10} ${w} ${corner} Q0 ${y + face.smile*18 + gap*1.6} ${-w} ${corner}Z`);
+  for (const id of ['blushL', 'blushR']) $(id).style.opacity = 0.1 + face.smile * 0.3;
+
+  const breathe = Math.sin(t * 1.3) * 2;
+  $('longHair').style.display = now.voice === 'male' ? 'none' : '';
+  for (const id of ['earL', 'earR']) $(id).style.display = now.voice === 'male' ? '' : 'none';
+  $('head').setAttribute('transform', `translate(0 ${breathe + face.nod}) rotate(${face.tilt})`);
+  $('status').textContent = !connected ? 'muman is not running'
+    : now.state + (now.state === 'speaking' || now.state === 'thinking' ? ' · ' + now.feeling : '');
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>

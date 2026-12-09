@@ -2,3 +2,5 @@
 /models
 /logs
 /.venv
+/web/portrait
+.DS_Store

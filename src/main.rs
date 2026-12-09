@@ -1,165 +1,171 @@
+mod audio;
 mod emotion;
-mod expression;
+mod eyes;
+mod face;
+mod helper;
 mod mind;
 mod senses;
+mod setup;
 mod speech;
 mod stt;
 mod thought;
 
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::io;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, FontId, Sense, vec2};
+/// How often to look for replies and the camera when no sound arrives.
+const BEAT: Duration = Duration::from_millis(16);
 
 struct Muman {
     _stream: Option<cpal::Stream>,
     ears: Option<Receiver<senses::Hearing>>,
     recorder: thought::Recorder,
     brain: thought::Brain,
-    heard: String,
-    said: String,
-    timing: String,
-    error: Option<String>,
     mind: mind::Mind,
-    shape: expression::Shape,
+    presence: eyes::Presence,
+    looked: Instant,
+    heard: String,
     level: f32,
     heard_anything: bool,
-    age: f32,
 }
 
 impl Muman {
     fn new(options: speech::Options) -> Self {
-        let (stream, rate, ears, error) = match senses::listen() {
-            Ok((stream, rate, ears)) => (Some(stream), rate, Some(ears), None),
-            Err(e) => (None, 16_000, None, Some(e)),
+        let (stream, rate, ears) = match senses::listen() {
+            Ok((stream, rate, ears)) => (Some(stream), rate, Some(ears)),
+            Err(e) => {
+                eprintln!("Problem: {e}");
+                (None, 16_000, None)
+            }
         };
         Self {
             _stream: stream,
             ears,
-            error,
             recorder: thought::Recorder::new(rate),
             brain: thought::Brain::start(options.voice),
-            heard: String::new(),
-            said: String::new(),
-            timing: String::new(),
             mind: mind::Mind::new(options.interrupt),
-            shape: Default::default(),
+            presence: Default::default(),
+            looked: Instant::now(),
+            heard: String::new(),
             level: 0.0,
             heard_anything: false,
-            age: 0.0,
         }
     }
-}
 
-impl eframe::App for Muman {
-    // Runs even when the window is hidden, so the mind keeps listening.
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        // Time is counted in audio frames, so no speech is skipped between redraws.
-        if let Some(ears) = &self.ears {
-            for hearing in ears.try_iter() {
-                self.level = hearing.level;
-                self.heard_anything |= hearing.level > 0.0;
-                if self.mind.tick(hearing.voice, senses::FRAME_MS) {
+    /// Takes in sound, waiting at most one beat for it.
+    fn listen(&mut self) {
+        let Some(ears) = &self.ears else {
+            thread::sleep(BEAT);
+            return;
+        };
+        let first = match ears.recv_timeout(BEAT) {
+            Ok(hearing) => Some(hearing),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                eprintln!("Problem: the microphone stopped");
+                self.ears = None;
+                return;
+            }
+        };
+        // Time is counted in audio frames, so no speech is skipped.
+        for hearing in first.into_iter().chain(ears.try_iter()) {
+            self.level = hearing.level;
+            self.heard_anything |= hearing.level > 0.0;
+            if self.mind.tick(hearing.voice, senses::FRAME_MS) {
+                self.brain.interrupt();
+            }
+            self.recorder.push(&hearing.samples, self.mind.state);
+            if self.mind.state == mind::State::YourTurnDone {
+                if let Some(audio) = self.recorder.take() {
+                    self.mind.thinking();
+                    self.brain.respond(audio);
+                }
+            }
+        }
+    }
+
+    fn step(&mut self) {
+        self.listen();
+        if let Some(seen) = face::here() {
+            let dt = self.looked.elapsed().as_millis() as u32;
+            self.looked += Duration::from_millis(dt.into());
+            match self.presence.update(seen, dt) {
+                Some(eyes::Change::Arrived { .. }) if self.mind.state == mind::State::Idle => {
+                    self.mind.thinking();
+                    self.brain.greet();
+                }
+                Some(eyes::Change::Left) if self.mind.busy() => {
                     self.brain.interrupt();
+                    self.mind.finished();
                 }
-                self.recorder.push(&hearing.samples, self.mind.state);
-                if self.mind.state == mind::State::YourTurnDone {
-                    if let Some(audio) = self.recorder.take() {
-                        self.mind.thinking();
-                        self.brain.respond(audio);
-                    }
-                }
+                _ => {}
             }
         }
         for event in self.brain.events() {
             match event {
-                thought::Event::Heard(text) => {
+                // Held words grow as you finish a sentence, so print changes only.
+                thought::Event::Heard(text) if text != self.heard => {
+                    eprintln!("you: {text}");
                     self.heard = text;
-                    self.said.clear();
-                    self.error = None;
                 }
                 thought::Event::Said(sentence) => {
                     self.mind.speaking();
-                    self.said.push_str(&sentence);
-                    self.said.push(' ');
+                    eprintln!("muman: {sentence}");
                 }
-                thought::Event::Timing(timing) => self.timing = timing,
-                thought::Event::Failed(e) => self.error = Some(e),
+                thought::Event::Failed(e) => eprintln!("Problem: {e}"),
                 thought::Event::Done if self.mind.busy() => self.mind.finished(),
                 thought::Event::Waiting if self.mind.busy() => self.mind.waiting(),
+                thought::Event::Timing(timing) => eprintln!("{timing}"),
+                thought::Event::Heard(_) => {}
                 thought::Event::Done | thought::Event::Waiting => {}
             }
         }
-        ctx.request_repaint_after(Duration::from_millis(16));
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let dt = ui.input(|i| i.stable_dt).min(0.1);
-        self.age += dt;
-        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
-        let rect = response.rect;
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(16, 18, 26));
-        self.shape.draw(&painter, rect.center(), self.mind.state, self.mind.attention, self.level, dt);
-
-        let status = match (&self.error, self.mind.state) {
-            (Some(e), _) => format!("Problem: {e}"),
-            _ if !self.heard_anything && self.age > 2.0 => {
-                "No sound. Check microphone permission in System Settings.".into()
-            }
-            (_, mind::State::Idle) => "idle".into(),
-            (_, mind::State::Listening) => "listening".into(),
-            (_, mind::State::Waiting) => "take your time".into(),
-            (_, mind::State::YourTurnDone) => "my turn".into(),
-            (_, mind::State::Thinking) => "thinking".into(),
-            (_, mind::State::Speaking) => "speaking".into(),
-        };
-        painter.text(
-            rect.center_bottom() - vec2(0.0, 40.0),
-            Align2::CENTER_CENTER,
-            status,
-            FontId::proportional(16.0),
-            Color32::LIGHT_GRAY,
-        );
-        let mut y = rect.top() + 36.0;
-        for (who, text, color) in [("you", &self.heard, Color32::GRAY), ("muman", &self.said, Color32::WHITE)] {
-            if text.is_empty() {
-                continue;
-            }
-            let galley = painter.layout(
-                format!("{who}: {text}"),
-                FontId::proportional(14.0),
-                color,
-                rect.width() - 24.0,
-            );
-            let height = galley.size().y;
-            painter.galley(egui::pos2(rect.left() + 12.0, y), galley, color);
-            y += height + 6.0;
-        }
-        painter.text(
-            rect.center_bottom() - vec2(0.0, 18.0),
-            Align2::CENTER_CENTER,
-            &self.timing,
-            FontId::monospace(11.0),
-            Color32::GRAY,
-        );
-        painter.text(
-            rect.left_top() + vec2(12.0, 12.0),
-            Align2::LEFT_TOP,
-            format!("level {:.3}   attention {:.2}", self.level, self.mind.attention),
-            FontId::monospace(12.0),
-            Color32::GRAY,
-        );
+        face::update(self.mind.state, self.mind.attention, self.level);
     }
 }
 
-fn main() -> eframe::Result {
+/// Opens muman's window. It quits by itself if muman ends first.
+fn window(url: &str) -> io::Result<Child> {
+    Command::new(helper::window()?).arg(url).stdin(Stdio::piped()).spawn()
+}
+
+fn main() {
     let flags = speech::Options::from_args(std::env::args().skip(1)).unwrap_or_else(|usage| {
         eprintln!("{usage}");
         std::process::exit(2);
     });
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 620.0]),
-        ..Default::default()
-    };
-    eframe::run_native("muman", options, Box::new(move |_| Ok(Box::new(Muman::new(flags)))))
+    // Before anything opens: Ollama, a model and the speech files.
+    match setup::run() {
+        Ok(model) => setup::use_model(model),
+        Err(todo) => {
+            eprintln!("\n{todo}");
+            std::process::exit(1);
+        }
+    }
+    face::look(flags.voice);
+    let url = face::serve().unwrap_or_else(|e| {
+        eprintln!("no face: {e}");
+        std::process::exit(1);
+    });
+    let mut window = window(&url)
+        .map_err(|e| eprintln!("no window ({e}); open {url} in a browser instead"))
+        .ok();
+    // held until muman ends
+    let _eyes = flags.camera.then(eyes::open).and_then(|opened| {
+        opened.map_err(|e| eprintln!("no camera: {e}")).ok()
+    });
+    let mut muman = Muman::new(flags);
+    let started = Instant::now();
+    let mut warned = false;
+    // Until you close the window (or Ctrl+C).
+    while window.as_mut().is_none_or(|w| matches!(w.try_wait(), Ok(None))) {
+        muman.step();
+        if !warned && !muman.heard_anything && started.elapsed() > Duration::from_secs(3) {
+            eprintln!("No sound. Check microphone permission in System Settings.");
+            warned = true;
+        }
+    }
 }

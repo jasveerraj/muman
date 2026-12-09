@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use crate::audio::{self, Phone};
 use crate::emotion::Feeling;
+use crate::face;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Voice {
@@ -52,14 +54,17 @@ pub struct Options {
     pub voice: Voice,
     /// False with `--speakers`: do not listen while talking.
     pub interrupt: bool,
+    /// True with `--camera`: notice where you are.
+    pub camera: bool,
 }
 
 impl Options {
     pub fn from_args(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
-        let mut options = Options { voice: Voice::Female, interrupt: true };
+        let mut options = Options { voice: Voice::Female, interrupt: true, camera: false };
         while let Some(flag) = args.next() {
             match flag.as_str() {
                 "--speakers" => options.interrupt = false,
+                "--camera" => options.camera = true,
                 "--voice" => match args.next().as_deref() {
                     Some("female") => options.voice = Voice::Female,
                     Some("male") => options.voice = Voice::Male,
@@ -72,7 +77,7 @@ impl Options {
     }
 }
 
-const USAGE: &str = "usage: muman [--voice female|male] [--speakers]";
+const USAGE: &str = "usage: muman [--voice female|male] [--speakers] [--camera]";
 
 /// The running `tts.py` process that holds the neural voice model.
 struct Neural {
@@ -92,15 +97,14 @@ impl Neural {
         Ok(Self { child, replies })
     }
 
-    fn synthesise(&mut self, request: &str) -> io::Result<()> {
+    fn synthesise(&mut self, request: &str) -> io::Result<Vec<Phone>> {
         let stdin = self.child.stdin.as_mut().expect("stdin is piped");
         writeln!(stdin, "{request}")?;
         let mut answer = String::new();
         self.replies.read_line(&mut answer)?;
-        if answer.trim() == "ok" {
-            Ok(())
-        } else {
-            Err(io::Error::other(format!("neural voice: {}", answer.trim())))
+        match answer.strip_prefix("ok ") {
+            Some(sounds) => Ok(serde_json::from_str(sounds)?),
+            None => Err(io::Error::other(format!("neural voice: {}", answer.trim()))),
         }
     }
 }
@@ -109,7 +113,8 @@ static NEURAL: Mutex<Option<Neural>> = Mutex::new(None);
 
 /// One sentence, ready to be played.
 pub enum Clip {
-    Neural(PathBuf),
+    /// A sound file and when each sound in it is spoken, for the lips.
+    Neural(PathBuf, Vec<Phone>),
     /// The neural voice failed, so `say` will speak the text directly.
     System(String),
 }
@@ -118,7 +123,7 @@ pub enum Clip {
 pub static MUTED: AtomicBool = AtomicBool::new(false);
 static CLIPS: AtomicU64 = AtomicU64::new(0);
 
-fn synthesise_neural(text: &str, voice: Voice, feeling: Feeling) -> io::Result<PathBuf> {
+fn synthesise_neural(text: &str, voice: Voice, feeling: Feeling) -> io::Result<(PathBuf, Vec<Phone>)> {
     let name = format!(
         "muman-voice-{}-{}.wav",
         std::process::id(),
@@ -136,12 +141,14 @@ fn synthesise_neural(text: &str, voice: Voice, feeling: Feeling) -> io::Result<P
     if made.is_err() {
         *worker = None; // start afresh next time
     }
-    made.map(|_| out)
+    made.map(|phones| (out, phones))
 }
 
 /// Turns text into a clip. Runs ahead of playback to avoid gaps.
 pub fn synthesise(text: &str, voice: Voice, feeling: Feeling) -> Clip {
-    synthesise_neural(text, voice, feeling).map(Clip::Neural).unwrap_or_else(|e| {
+    synthesise_neural(text, voice, feeling)
+        .map(|(path, phones)| Clip::Neural(path, phones))
+        .unwrap_or_else(|e| {
         eprintln!("{e}; using `say`");
         Clip::System(text.to_string())
     })
@@ -150,7 +157,7 @@ pub fn synthesise(text: &str, voice: Voice, feeling: Feeling) -> Clip {
 impl Clip {
     pub fn engine(&self) -> &'static str {
         match self {
-            Clip::Neural(_) => "neural",
+            Clip::Neural(..) => "neural",
             Clip::System(_) => "say",
         }
     }
@@ -170,9 +177,13 @@ impl Clip {
             return Ok(true);
         }
         let (rate, pitch, volume) = feeling.delivery();
-        let child = match self {
-            Clip::Neural(path) => {
-                Command::new("afplay").arg("-v").arg(volume.to_string()).arg(path).spawn()?
+        match self {
+            Clip::Neural(path, phones) => {
+                let wav = audio::read(path)?;
+                face::load(audio::visemes(&wav, phones));
+                let finished = audio::play(wav, volume, cancelled, face::at);
+                face::hush();
+                finished
             }
             Clip::System(text) => {
                 // "[[" starts a command to `say`, so remove any the model produced.
@@ -184,16 +195,18 @@ impl Clip {
                     .stdin(Stdio::piped())
                     .spawn()?;
                 child.stdin.take().expect("stdin is piped").write_all(text.as_bytes())?;
-                child
+                face::babble();
+                let finished = wait_or_stop(child, cancelled);
+                face::hush();
+                finished
             }
-        };
-        wait_or_stop(child, cancelled)
+        }
     }
 }
 
 impl Drop for Clip {
     fn drop(&mut self) {
-        if let Clip::Neural(path) = self {
+        if let Clip::Neural(path, _) = self {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -247,7 +260,8 @@ mod tests {
         for voice in [Voice::Female, Voice::Male] {
             let request = json!({ "text": "Hello there.", "voice": voice.neural_name(),
                 "speed": Feeling::Gentle.speed(), "out": out });
-            neural.synthesise(&request.to_string()).unwrap();
+            let phones = neural.synthesise(&request.to_string()).unwrap();
+            assert!(phones.iter().any(|p| p.0 == 'h') && phones.last().unwrap().2 > 0.3);
             assert!(std::fs::metadata(&out).unwrap().len() > 10_000);
             std::fs::remove_file(&out).unwrap();
         }
@@ -264,10 +278,10 @@ mod tests {
     #[test]
     fn flags() {
         let parse = |a: &[&str]| Options::from_args(a.iter().map(|s| s.to_string()));
-        assert_eq!(parse(&[]), Ok(Options { voice: Voice::Female, interrupt: true }));
+        assert_eq!(parse(&[]), Ok(Options { voice: Voice::Female, interrupt: true, camera: false }));
         assert_eq!(
-            parse(&["--speakers", "--voice", "male"]),
-            Ok(Options { voice: Voice::Male, interrupt: false })
+            parse(&["--speakers", "--voice", "male", "--camera"]),
+            Ok(Options { voice: Voice::Male, interrupt: false, camera: true })
         );
         assert!(parse(&["--voice", "robot"]).is_err());
     }
