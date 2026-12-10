@@ -1,5 +1,7 @@
 # muman
 
+[![CI](https://github.com/jasveerraj/muman/actions/workflows/ci.yml/badge.svg)](https://github.com/jasveerraj/muman/actions/workflows/ci.yml)
+
 **Machine + human**: a local, voice-first companion for macOS. You talk, it
 listens, thinks and answers aloud in a natural voice, with an animated face that
 blinks, breathes, looks at you and moves its lips with the words. Everything
@@ -65,7 +67,7 @@ apps are open; with less, muman picks the 1B model.
 
 1. **Get the code.**
 
-       git clone <this repository> muman
+       git clone https://github.com/jasveerraj/muman.git muman
        cd muman
 
 2. **Install Rust and Swift tools** if you do not have them:
