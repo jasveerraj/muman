@@ -133,7 +133,7 @@ fn window(url: &str) -> io::Result<Child> {
 }
 
 fn main() {
-    let flags = speech::Options::from_args(std::env::args().skip(1)).unwrap_or_else(|usage| {
+    let mut flags = speech::Options::from_args(std::env::args().skip(1)).unwrap_or_else(|usage| {
         eprintln!("{usage}");
         std::process::exit(2);
     });
@@ -144,6 +144,10 @@ fn main() {
             eprintln!("\n{todo}");
             std::process::exit(1);
         }
+    }
+    if flags.detect_output && let Some(name) = audio::loudspeaker() {
+        flags.interrupt = false;
+        eprintln!("Sound goes to \"{name}\", so I will not listen while I talk. Use --headphones to override.");
     }
     face::look(flags.voice);
     let url = face::serve().unwrap_or_else(|e| {

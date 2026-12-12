@@ -205,9 +205,31 @@ pub fn play(
     }
 }
 
+/// The name of the current sound output if it is a loudspeaker the microphone would hear.
+pub fn loudspeaker() -> Option<String> {
+    let device = cpal::default_host().default_output_device()?;
+    let name = device.description().ok()?.name().to_string();
+    is_loudspeaker(&name).then_some(name)
+}
+
+/// macOS names built-in outputs "MacBook Air Speakers", "Mac mini Speakers" and so on.
+fn is_loudspeaker(name: &str) -> bool {
+    name.to_lowercase().contains("speaker")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speakers_are_told_apart_from_headphones_by_name() {
+        for name in ["MacBook Air Speakers", "Mac mini Speakers", "External Speaker"] {
+            assert!(is_loudspeaker(name), "{name}");
+        }
+        for name in ["External Headphones", "AirPods Pro", "USB Audio Device", ""] {
+            assert!(!is_loudspeaker(name), "{name}");
+        }
+    }
 
     /// Voice for 1 s, then 0.4 s of silence, then voice again.
     fn speech() -> Wav {

@@ -56,14 +56,17 @@ pub struct Options {
     pub interrupt: bool,
     /// True with `--camera`: notice where you are.
     pub camera: bool,
+    /// True unless `--speakers` or `--headphones` was given: decide from the sound output.
+    pub detect_output: bool,
 }
 
 impl Options {
     pub fn from_args(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
-        let mut options = Options { voice: Voice::Female, interrupt: true, camera: false };
+        let mut options = Options { voice: Voice::Female, interrupt: true, camera: false, detect_output: true };
         while let Some(flag) = args.next() {
             match flag.as_str() {
-                "--speakers" => options.interrupt = false,
+                "--speakers" => (options.interrupt, options.detect_output) = (false, false),
+                "--headphones" => (options.interrupt, options.detect_output) = (true, false),
                 "--camera" => options.camera = true,
                 "--voice" => match args.next().as_deref() {
                     Some("female") => options.voice = Voice::Female,
@@ -77,7 +80,7 @@ impl Options {
     }
 }
 
-const USAGE: &str = "usage: muman [--voice female|male] [--speakers] [--camera]";
+const USAGE: &str = "usage: muman [--voice female|male] [--speakers|--headphones] [--camera]";
 
 /// The running `tts.py` process that holds the neural voice model.
 struct Neural {
@@ -278,11 +281,12 @@ mod tests {
     #[test]
     fn flags() {
         let parse = |a: &[&str]| Options::from_args(a.iter().map(|s| s.to_string()));
-        assert_eq!(parse(&[]), Ok(Options { voice: Voice::Female, interrupt: true, camera: false }));
+        assert_eq!(parse(&[]), Ok(Options { voice: Voice::Female, interrupt: true, camera: false, detect_output: true }));
         assert_eq!(
             parse(&["--speakers", "--voice", "male", "--camera"]),
-            Ok(Options { voice: Voice::Male, interrupt: false, camera: true })
+            Ok(Options { voice: Voice::Male, interrupt: false, camera: true, detect_output: false })
         );
+        assert_eq!(parse(&["--headphones"]), Ok(Options { voice: Voice::Female, interrupt: true, camera: false, detect_output: false }));
         assert!(parse(&["--voice", "robot"]).is_err());
     }
 

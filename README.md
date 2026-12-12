@@ -104,7 +104,7 @@ apps are open; with less, muman picks the 1B model.
 
 7. **Start it:**
 
-       cargo run --release -- --speakers
+       cargo run --release
 
    The first build takes a few minutes. muman then checks your setup (below),
    prepares its window, and opens it.
@@ -128,19 +128,23 @@ command to run yourself.
 
 ## Run it
 
-    cargo run --release -- --speakers              # speakers, female face and voice
-    cargo run --release -- --voice male            # headphones, male face and voice
-    cargo run --release -- --camera --speakers     # with the camera
+    cargo run --release                            # female face and voice
+    cargo run --release -- --voice male            # male face and voice
+    cargo run --release -- --camera                # with the camera
 
 | Flag | Effect |
 |---|---|
 | `--voice female` / `--voice male` | Which voice and face (female is the default). |
-| `--speakers` | You are not wearing headphones: do not listen for interruptions while it talks, so it cannot hear itself. |
+| `--speakers` | Do not listen for interruptions while it talks, so it cannot hear itself. Chosen automatically when the sound output's name contains "Speaker". |
+| `--headphones` | Listen for interruptions even if the output looks like a speaker. |
 | `--camera` | Opens the camera (off by default). See [The camera](#the-camera-optional). |
 
 **Headphones or not?** Without headphones the microphone hears muman's own voice
-and would treat it as you interrupting. Use `--speakers` then. With headphones,
-leave it off and you can talk over muman to stop it.
+and would treat it as you interrupting. muman checks the Mac's sound output when
+it starts and handles its built-in speakers itself. A Bluetooth or monitor
+speaker without "Speaker" in its name still needs `--speakers`. If you plug
+headphones in or out, restart muman. With headphones you can talk over it to stop
+it.
 
 Closing the window (or Cmd+Q) quits muman. What it heard, what it said, timings
 and any problem are printed in the terminal.
@@ -312,7 +316,7 @@ Source layout:
 |---|---|
 | "muman needs Ollama" | Install from https://ollama.com/download, open it once, start muman again. |
 | "No sound. Check microphone permission" | System Settings, Privacy and Security, Microphone: allow your terminal app, then restart muman. |
-| It answers itself or stops mid-sentence | You are on speakers: run with `--speakers`, or use headphones. |
+| It answers itself or stops mid-sentence | The speaker was not detected: run with `--speakers`, or use headphones and restart. |
 | Replies are slow (10 s or more) | Memory is short. Close other apps, or use `MUMAN_MODEL=llama3.2:1b`. Check free disk space too: a nearly full disk makes macOS swap badly. |
 | Robotic voice, "using `say`" | The natural voice is not set up: see step 5 above. Check `models/kokoro/` and `.venv`. |
 | It says nothing when you speak | Speak a little louder or closer; the detector adapts to room noise. Quiet murmurs may be ignored. |
@@ -375,7 +379,7 @@ model and the memory of the machine set the speed.
 - Lip movement follows speech sounds well, but it is an animation of a still
   picture, not a video model: large head turns look flat.
 - With speakers and no headphones, you cannot interrupt it (there is no echo
-  cancellation).
+  cancellation). The output is checked only at startup.
 
 ## Credits and licences
 
