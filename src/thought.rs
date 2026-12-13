@@ -106,6 +106,11 @@ impl Recorder {
         self.audio.drain(..excess);
     }
 
+    pub fn clear(&mut self) {
+        self.audio.clear();
+        self.active = false;
+    }
+
     /// The finished turn as 16 kHz audio, or None if nothing was said.
     pub fn take(&mut self) -> Option<Vec<f32>> {
         if !std::mem::take(&mut self.active) {
@@ -194,8 +199,16 @@ pub enum Event {
     Done,
 }
 
+enum Job {
+    Hear(Vec<f32>),
+    /// Say hello without being spoken to.
+    Greet,
+    /// Drop words still waiting for an answer.
+    Forget,
+}
+
 pub struct Brain {
-    turns: Sender<(u64, Vec<f32>)>,
+    turns: Sender<(u64, Job)>,
     events: Receiver<(u64, Event)>,
     /// The number of the latest turn. Raising it cancels older ones.
     current: Arc<AtomicU64>,
@@ -229,7 +242,7 @@ struct Memory {
 
 impl Brain {
     pub fn start(voice: Voice) -> Self {
-        let (turns, inbox) = channel::<(u64, Vec<f32>)>();
+        let (turns, inbox) = channel::<(u64, Job)>();
         let (outbox, events) = channel();
         let current = Arc::new(AtomicU64::new(0));
         let latest = current.clone();
@@ -256,19 +269,27 @@ impl Brain {
                     Some(_) => inbox.recv_timeout(PATIENCE),
                     None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 };
-                let (id, audio) = match received {
-                    Ok((id, audio)) => (id, Some(audio)),
+                let (id, job) = match received {
+                    Ok((id, job)) => (id, Some(job)),
                     // You did not go on, so answer what you did say.
                     Err(RecvTimeoutError::Timeout) => (waiting_since.expect("was waiting"), None),
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 let reply = Reply { id, current: latest.clone(), out: outbox.clone() };
                 waiting_since = None;
-                if audio.as_ref().is_some_and(Vec::is_empty) {
-                    greet(voice, &mut memory, &reply);
-                    reply.send(Event::Done);
-                    continue;
-                }
+                let audio = match job {
+                    Some(Job::Greet) => {
+                        greet(voice, &mut memory, &reply);
+                        reply.send(Event::Done);
+                        continue;
+                    }
+                    Some(Job::Forget) => {
+                        memory.pending.clear();
+                        continue;
+                    }
+                    Some(Job::Hear(audio)) => Some(audio),
+                    None => None,
+                };
                 // Still talking: wait for the new audio instead of answering.
                 if audio.is_none() && reply.cancelled() {
                     continue;
@@ -289,13 +310,19 @@ impl Brain {
 
     pub fn respond(&self, audio: Vec<f32>) {
         let id = self.current.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.turns.send((id, audio));
+        let _ = self.turns.send((id, Job::Hear(audio)));
     }
 
     /// Says hello without being spoken to (the camera saw you arrive).
     pub fn greet(&self) {
         let id = self.current.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.turns.send((id, Vec::new())); // no audio means "greet"
+        let _ = self.turns.send((id, Job::Greet));
+    }
+
+    /// Throws away a half-finished sentence, so it is never answered.
+    pub fn forget(&self) {
+        let id = self.current.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.turns.send((id, Job::Forget));
     }
 
     /// Stops the reply in progress.

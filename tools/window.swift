@@ -30,6 +30,7 @@ window.title = "muman"
 window.backgroundColor = NSColor(red: 0.08, green: 0.075, blue: 0.10, alpha: 1)
 let page = WKWebView(frame: size)
 window.contentView = page
+window.makeFirstResponder(page) // so keys reach the page
 window.center()
 window.makeKeyAndOrderFront(nil)
 app.activate(ignoringOtherApps: true)

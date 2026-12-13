@@ -5,6 +5,9 @@
   html, body { margin: 0; height: 100%; background: #10121a; color: #aab; font: 15px system-ui, sans-serif; }
   svg { width: 100%; height: calc(100% - 40px); }
   #status { text-align: center; height: 40px; }
+  #mute { position: fixed; top: 10px; right: 10px; padding: 6px 14px; border-radius: 16px; border: 1px solid #fff3;
+          background: #0008; color: #eee; font: inherit; cursor: pointer; }
+  #mute[aria-pressed="true"] { background: #c0394b; border-color: #c0394b; }
 </style>
 <svg viewBox="-200 -230 400 460" aria-label="muman's face">
   <g id="head">
@@ -30,6 +33,7 @@
   </g>
 </svg>
 <div id="status">connecting…</div>
+<button id="mute" type="button" aria-pressed="false" title="Mute or unmute the microphone (M)">Mute</button>
 <script>
 const $ = id => document.getElementById(id);
 const query = new URLSearchParams(location.search);
@@ -45,6 +49,24 @@ async function poll() {
   setTimeout(poll, connected ? 40 : 1000);
 }
 if (!query.has('demo')) poll();
+
+// The mute button (or M). The page shows what muman reports, not what was clicked.
+const mute = document.getElementById('mute');
+function showMute() {
+  const on = !!now.muted;
+  mute.textContent = on ? 'Unmute' : 'Mute';
+  mute.setAttribute('aria-pressed', on);
+}
+async function toggleMute() {
+  try {
+    const answer = await fetch('/mute', { method: 'POST', headers: { 'X-Muman': '1' } });
+    if (answer.ok) { now.muted = (await answer.json()).muted; showMute(); }
+  } catch { /* muman is not running; the status line says so */ }
+}
+mute.addEventListener('click', toggleMute);
+addEventListener('keydown', e => {
+  if (e.key.toLowerCase() === 'm' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) toggleMute();
+});
 
 // Named like common face "blendshapes", so a 3D head can use the same values later.
 const face = { jawOpen: 0, smile: 0.2, browUp: 0, browInnerUp: 0, eyeWide: 0,
@@ -117,7 +139,9 @@ function draw(time) {
   $('longHair').style.display = now.voice === 'male' ? 'none' : '';
   for (const id of ['earL', 'earR']) $(id).style.display = now.voice === 'male' ? '' : 'none';
   $('head').setAttribute('transform', `translate(0 ${breathe + face.nod}) rotate(${face.tilt})`);
+  showMute();
   $('status').textContent = !connected ? 'muman is not running'
+    : now.muted && now.state !== 'speaking' && now.state !== 'thinking' ? 'muted'
     : now.state + (now.state === 'speaking' || now.state === 'thinking' ? ' · ' + now.feeling : '');
   requestAnimationFrame(draw);
 }

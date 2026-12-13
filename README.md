@@ -157,9 +157,13 @@ and any problem are printed in the terminal.
 3. It answers in one or two short sentences (a joke gets a few more).
 4. **Interrupt** (headphones only): speak for about a third of a second while it
    talks and it stops and listens.
-5. **Unfinished sentences:** if what you said trails off ("and then I…"), it waits
+5. **Mute:** click **Mute** in the window, or press **M**. While muted, what the
+   microphone picks up is thrown away: not transcribed or logged, and a sentence
+   you were in the middle of is dropped. A reply already under way finishes.
+   macOS still shows its microphone indicator, because the microphone stays open.
+6. **Unfinished sentences:** if what you said trails off ("and then I…"), it waits
    up to 4 seconds for the rest.
-6. It remembers the last dozen exchanges, so you can follow up.
+7. It remembers the last dozen exchanges, so you can follow up.
 
 Try: "Hey, how are you?", "Why is the sky blue?", "Tell me a joke", "I'm not
 feeling good today" (it answers more gently), "What time is it?" (it is given the

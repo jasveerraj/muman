@@ -72,6 +72,15 @@ impl Mind {
         self.silence_ms = 0;
     }
 
+    /// Muted: whatever you were saying is dropped. A reply in progress carries on.
+    pub fn deafen(&mut self) {
+        (self.voice_ms, self.attention) = (0, 0.0);
+        if !self.busy() {
+            self.held = false;
+            self.finished();
+        }
+    }
+
     /// Returns true if you just interrupted a reply.
     pub fn tick(&mut self, voice: bool, dt_ms: u32) -> bool {
         let mut interrupted = false;
@@ -159,6 +168,17 @@ mod tests {
         assert_eq!(run(&mut mind, false, 10_000), State::Waiting);
         assert_eq!(run(&mut mind, true, 500), State::Listening);
         assert_eq!(run(&mut mind, false, 1300), State::YourTurnDone);
+    }
+
+    #[test]
+    fn muting_drops_your_turn_but_not_the_reply() {
+        let mut mind = Mind::new(true);
+        run(&mut mind, true, 1000);
+        mind.deafen();
+        assert_eq!(run(&mut mind, false, 2000), State::Idle);
+        mind.speaking();
+        mind.deafen();
+        assert_eq!(mind.state, State::Speaking);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,24 @@ use crate::mind::State;
 use crate::speech::Voice;
 
 const PAGE: &str = include_str!("../web/face.html");
+
+/// Set from the mute button: the microphone is ignored.
+static MUTED: AtomicBool = AtomicBool::new(false);
+
+pub fn muted() -> bool {
+    MUTED.load(Ordering::Relaxed)
+}
+
+/// Only muman's own page may switch mute. Another site cannot add this header
+/// without the browser asking first (which is refused), and the Host check stops
+/// a site that points its own name at this machine.
+fn may_mute(request: &str) -> bool {
+    let request = request.to_ascii_lowercase();
+    let mut lines = request.lines();
+    lines.next().is_some_and(|first| first.starts_with("post /mute "))
+        && request.lines().any(|line| line == "x-muman: 1")
+        && request.lines().any(|line| line.starts_with("host: 127.0.0.1:") || line.starts_with("host: localhost:"))
+}
 struct Pose {
     state: State,
     feeling: Feeling,
@@ -160,6 +179,7 @@ fn snapshot() -> String {
         "state": state, "feeling": pose.feeling.name(), "attention": pose.attention,
         "voice": if pose.voice == Voice::Male { "male" } else { "female" },
         "level": pose.level, "mouth": shape.map_or(0.0, |v| v.open),
+        "muted": muted(),
     })
     .to_string()
 }
@@ -197,6 +217,10 @@ fn answer(mut stream: TcpStream) -> std::io::Result<()> {
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
     let path = url.split('?').next().unwrap_or("");
     let found = match path {
+        "/mute" if may_mute(&request) => {
+            let muted = !MUTED.fetch_xor(true, Ordering::Relaxed);
+            Some(("application/json", json!({ "muted": muted }).to_string().into_bytes()))
+        }
         // The portrait if there is one, otherwise a drawn face.
         "/" if web.join("portrait/female.png").exists() => page(&web, "portrait.html"),
         "/" | "/2d" => Some((HTML, PAGE.as_bytes().to_vec())),
@@ -232,6 +256,20 @@ pub fn serve() -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_our_own_page_can_mute() {
+        let ours = "POST /mute HTTP/1.1\r\nHost: 127.0.0.1:8765\r\nX-Muman: 1\r\n\r\n";
+        assert!(may_mute(ours));
+        for other in [
+            ours.replace("POST", "GET"),
+            ours.replace("X-Muman: 1\r\n", ""),
+            ours.replace("127.0.0.1:8765", "evil.example:8765"),
+            ours.replace("/mute ", "/state "),
+        ] {
+            assert!(!may_mute(&other), "{other}");
+        }
+    }
 
     #[test]
     fn serves_page_and_pose_only() {

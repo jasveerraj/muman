@@ -30,6 +30,7 @@ struct Muman {
     heard: String,
     level: f32,
     heard_anything: bool,
+    muted: bool,
 }
 
 impl Muman {
@@ -52,6 +53,26 @@ impl Muman {
             heard: String::new(),
             level: 0.0,
             heard_anything: false,
+            muted: false,
+        }
+    }
+
+    /// Follows the mute button.
+    fn follow_mute(&mut self) {
+        let muted = face::muted();
+        if muted == self.muted {
+            return;
+        }
+        self.muted = muted;
+        eprintln!("{}", if muted { "muted" } else { "listening again" });
+        if muted {
+            if !self.mind.busy() {
+                self.brain.forget();
+                self.heard.clear();
+            }
+            self.recorder.clear();
+            self.mind.deafen();
+            self.level = 0.0;
         }
     }
 
@@ -72,6 +93,11 @@ impl Muman {
         };
         // Time is counted in audio frames, so no speech is skipped.
         for hearing in first.into_iter().chain(ears.try_iter()) {
+            if self.muted {
+                // Thrown away unheard: not kept, transcribed or logged.
+                self.heard_anything |= hearing.level > 0.0;
+                continue;
+            }
             self.level = hearing.level;
             self.heard_anything |= hearing.level > 0.0;
             if self.mind.tick(hearing.voice, senses::FRAME_MS) {
@@ -88,6 +114,7 @@ impl Muman {
     }
 
     fn step(&mut self) {
+        self.follow_mute();
         self.listen();
         if let Some(seen) = face::here() {
             let dt = self.looked.elapsed().as_millis() as u32;
@@ -117,6 +144,11 @@ impl Muman {
                 }
                 thought::Event::Failed(e) => eprintln!("Problem: {e}"),
                 thought::Event::Done if self.mind.busy() => self.mind.finished(),
+                // Muted while it was still working out an unfinished sentence.
+                thought::Event::Waiting if self.mind.busy() && self.muted => {
+                    self.brain.forget();
+                    self.mind.finished();
+                }
                 thought::Event::Waiting if self.mind.busy() => self.mind.waiting(),
                 thought::Event::Timing(timing) => eprintln!("{timing}"),
                 thought::Event::Heard(_) => {}

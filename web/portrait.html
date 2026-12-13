@@ -5,9 +5,13 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #14131a; color: #cbb; font: 15px system-ui, sans-serif; }
   canvas { display: block; width: 100vw; height: 100vh; }
   #status { position: fixed; bottom: 10px; width: 100%; text-align: center; text-shadow: 0 1px 4px #000; }
+  #mute { position: fixed; top: 10px; right: 10px; padding: 6px 14px; border-radius: 16px; border: 1px solid #fff3;
+          background: #0008; color: #eee; font: inherit; cursor: pointer; }
+  #mute[aria-pressed="true"] { background: #c0394b; border-color: #c0394b; }
 </style>
 <canvas></canvas>
 <div id="status">loading…</div>
+<button id="mute" type="button" aria-pressed="false" title="Mute or unmute the microphone (M)">Mute</button>
 <script>
 // Animates one still portrait of an invented (AI-generated) person by bending
 // the picture: blinking, lips, smile, brows and a slight head movement.
@@ -38,6 +42,24 @@ async function poll() {
   setTimeout(poll, connected ? 30 : 1000);
 }
 if (!demo) poll();
+
+// The mute button (or M). The page shows what muman reports, not what was clicked.
+const mute = document.getElementById('mute');
+function showMute() {
+  const on = !!now.muted;
+  mute.textContent = on ? 'Unmute' : 'Mute';
+  mute.setAttribute('aria-pressed', on);
+}
+async function toggleMute() {
+  try {
+    const answer = await fetch('/mute', { method: 'POST', headers: { 'X-Muman': '1' } });
+    if (answer.ok) { now.muted = (await answer.json()).muted; showMute(); }
+  } catch { /* muman is not running; the status line says so */ }
+}
+mute.addEventListener('click', toggleMute);
+addEventListener('keydown', e => {
+  if (e.key.toLowerCase() === 'm' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) toggleMute();
+});
 
 // Positions in pixels, measured on each picture. A new picture needs new numbers.
 const FACES = {
@@ -424,7 +446,9 @@ function frame(time) {
               aimY + pose.gazeY - pose.pitch * 0.08 + wander * drift(t * 9, 7) * 0.08);
   set('breath', demo ? Number(query.get('breath') ?? 0) : Math.sin(t * 1.45) * 4.5); set('clock', t);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  showMute();
   status.textContent = !connected ? 'muman is not running'
+    : now.muted && now.state !== 'speaking' && now.state !== 'thinking' ? 'AI character · muted'
     : 'AI character · ' + now.state + (now.state === 'speaking' || now.state === 'thinking' ? ' · ' + now.feeling : '')
       + (now.you ? now.you.here ? ' · camera sees you' : ' · camera on, no face' : '');
 }
