@@ -7,6 +7,10 @@ listens, thinks and answers aloud in a natural voice, with an animated face that
 blinks, breathes, looks at you and moves its lips with the words. Everything
 runs on your own Mac, with no cloud service and no account.
 
+<p align="center">
+  <img src="docs/window.jpg" width="360" alt="muman's window: an AI-generated character with a Mute button, listening">
+</p>
+
 It is an experiment in how a conversation *feels* (timing, interruption, tone),
 inspired by the ideas in Tavus Griffin (full-duplex conversation, barge-in,
 backchannels) and rebuilt in Rust around a small local language model.
