@@ -341,7 +341,8 @@ Source layout:
   own parts (`127.0.0.1`).
 - **Conversation log:** the text of what you and muman said (never audio) goes to
   `logs/conversation.log`, for your own review. It can hold private things you
-  say aloud. Turn it off with `MUMAN_LOG=off`, or delete the `logs` folder.
+  say aloud. It keeps about the last 2 MB (`conversation.log` and one older `conversation.log.1`);
+  older text is discarded. Turn it off with `MUMAN_LOG=off`, or delete the `logs` folder.
 - **Camera:** pictures are analysed by macOS Vision and never saved or sent, and
   the camera is only opened with `--camera`.
 - **Git:** the log, models and `.venv` are excluded from the repository, so

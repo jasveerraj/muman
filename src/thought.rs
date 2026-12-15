@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,12 +71,25 @@ fn system_prompt() -> String {
 fn log(line: &str) {
     let Some(path) = log_path() else { return };
     let time = date("+%Y-%m-%d %H:%M:%S");
-    let written = std::fs::create_dir_all(path.parent().expect("has a parent"))
-        .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&path))
-        .and_then(|mut f| writeln!(f, "{time} {line}"));
-    if let Err(e) = written {
+    if let Err(e) = append(&path, &format!("{time} {line}"), LOG_LIMIT) {
         eprintln!("log: {e}");
     }
+}
+
+/// The log is kept at about this size, plus one older copy of the same size.
+const LOG_LIMIT: u64 = 1_000_000;
+
+/// Adds a line. A log past `limit` bytes becomes `<name>.1` (replacing the older one) and a new
+/// one starts, so what you said aloud does not pile up for ever.
+fn append(path: &Path, line: &str, limit: u64) -> std::io::Result<()> {
+    std::fs::create_dir_all(path.parent().expect("has a parent"))?;
+    if std::fs::metadata(path).is_ok_and(|m| m.len() >= limit) {
+        let mut older = path.as_os_str().to_owned();
+        older.push(".1");
+        std::fs::rename(path, older)?;
+    }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{line}")
 }
 
 /// Keeps the audio of the current turn, plus a little from just before it.
@@ -516,6 +529,21 @@ fn respond(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_rolls_over_instead_of_growing_for_ever() {
+        let dir = std::env::temp_dir().join(format!("muman-log-{}", std::process::id()));
+        let log = dir.join("logs/conversation.log");
+        let older = dir.join("logs/conversation.log.1");
+        for i in 0..30 {
+            append(&log, &format!("line {i:02} xxxxxxxxxx"), 100).unwrap();
+        }
+        let (now, before) = (std::fs::read_to_string(&log).unwrap(), std::fs::read_to_string(&older).unwrap());
+        assert!(now.len() <= 100 + 20 && before.len() <= 100 + 20, "{} {}", now.len(), before.len());
+        assert!(now.contains("line 29") && !before.contains("line 29"));
+        assert!(!now.contains("line 00") && !before.contains("line 00")); // the oldest is gone
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn recorder_keeps_only_pre_roll_until_you_speak() {
