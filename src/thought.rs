@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,6 +83,9 @@ const LOG_LIMIT: u64 = 1_000_000;
 /// Adds a line. A log past `limit` bytes becomes `<name>.1` (replacing the older one) and a new
 /// one starts, so what you said aloud does not pile up for ever.
 fn append(path: &Path, line: &str, limit: u64) -> std::io::Result<()> {
+    // Several threads log; two rolling over at once would throw away the older copy.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::create_dir_all(path.parent().expect("has a parent"))?;
     if std::fs::metadata(path).is_ok_and(|m| m.len() >= limit) {
         let mut older = path.as_os_str().to_owned();
@@ -542,6 +546,26 @@ mod tests {
         assert!(now.len() <= 100 + 20 && before.len() <= 100 + 20, "{} {}", now.len(), before.len());
         assert!(now.contains("line 29") && !before.contains("line 29"));
         assert!(!now.contains("line 00") && !before.contains("line 00")); // the oldest is gone
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn threads_writing_at_once_keep_a_full_older_copy() {
+        let dir = std::env::temp_dir().join(format!("muman-log-threads-{}", std::process::id()));
+        let log = dir.join("conversation.log");
+        for _ in 0..20 {
+            thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        for _ in 0..25 {
+                            append(&log, "0123456789", 200).unwrap();
+                        }
+                    });
+                }
+            });
+            let older = std::fs::metadata(dir.join("conversation.log.1")).unwrap().len();
+            assert!((200..220).contains(&older), "older copy is {older} bytes");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
