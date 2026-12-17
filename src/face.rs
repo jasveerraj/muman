@@ -25,15 +25,23 @@ pub fn muted() -> bool {
     MUTED.load(Ordering::Relaxed)
 }
 
+/// Requests must name this machine. That stops a site that points its own name
+/// here from reading the pose (which includes where your face is).
+fn local(request: &str) -> bool {
+    request.lines().any(|line| {
+        let line = line.to_ascii_lowercase();
+        line.starts_with("host: 127.0.0.1:") || line.starts_with("host: localhost:")
+    })
+}
+
 /// Only muman's own page may switch mute. Another site cannot add this header
-/// without the browser asking first (which is refused), and the Host check stops
-/// a site that points its own name at this machine.
+/// without the browser asking first (which is refused).
 fn may_mute(request: &str) -> bool {
     let request = request.to_ascii_lowercase();
     let mut lines = request.lines();
     lines.next().is_some_and(|first| first.starts_with("post /mute "))
         && request.lines().any(|line| line == "x-muman: 1")
-        && request.lines().any(|line| line.starts_with("host: 127.0.0.1:") || line.starts_with("host: localhost:"))
+        && local(&request)
 }
 struct Pose {
     state: State,
@@ -217,6 +225,7 @@ fn answer(mut stream: TcpStream) -> std::io::Result<()> {
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
     let path = url.split('?').next().unwrap_or("");
     let found = match path {
+        _ if !local(&request) => None,
         "/mute" if may_mute(&request) => {
             let muted = !MUTED.fetch_xor(true, Ordering::Relaxed);
             Some(("application/json", json!({ "muted": muted }).to_string().into_bytes()))
@@ -276,7 +285,7 @@ mod tests {
         let url = serve().unwrap();
         let get = |path: &str| {
             let mut s = TcpStream::connect(url.trim_start_matches("http://")).unwrap();
-            write!(s, "GET {path} HTTP/1.1\r\n\r\n").unwrap();
+            write!(s, "GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", url.trim_start_matches("http://")).unwrap();
             let mut out = String::new();
             s.read_to_string(&mut out).unwrap();
             out
@@ -284,6 +293,11 @@ mod tests {
         assert!(get("/").contains("<title>muman</title>"));
         assert!(get("/2d").contains("<title>muman</title>"));
         assert!(get("/state").contains("\"state\":\"idle\""));
+        let mut other = TcpStream::connect(url.trim_start_matches("http://")).unwrap();
+        write!(other, "GET /state HTTP/1.1\r\nHost: evil.example:8765\r\n\r\n").unwrap();
+        let mut refused = String::new();
+        other.read_to_string(&mut refused).unwrap();
+        assert!(refused.starts_with("HTTP/1.1 404"), "{refused}");
         for outside in ["/../Cargo.toml", "/portrait/../../Cargo.toml", "/portrait//etc/hosts", "/face.rs", "/portrait.html"] {
             assert!(get(outside).starts_with("HTTP/1.1 404"), "{outside}");
         }
