@@ -243,7 +243,8 @@ fn answer(mut stream: TcpStream) -> std::io::Result<()> {
     write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
-         Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(&body)
@@ -291,6 +292,8 @@ mod tests {
             out
         };
         assert!(get("/").contains("<title>muman</title>"));
+        // no other page may frame ours and click the mute button for you
+        assert!(get("/").contains("X-Frame-Options: DENY"));
         assert!(get("/2d").contains("<title>muman</title>"));
         assert!(get("/state").contains("\"state\":\"idle\""));
         let mut other = TcpStream::connect(url.trim_start_matches("http://")).unwrap();
