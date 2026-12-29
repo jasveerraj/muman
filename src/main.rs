@@ -164,7 +164,34 @@ fn window(url: &str) -> io::Result<Child> {
     Command::new(helper::window()?).arg(url).stdin(Stdio::piped()).spawn()
 }
 
+/// Writes the panic message and where it happened to logs/panic.log (local, never committed),
+/// then still prints it as before. A crash in a helper thread otherwise leaves nothing behind.
+fn log_panics() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("logs/panic.log");
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        append_panic(&path, &info.to_string());
+        before(info);
+    }));
+}
+
+fn append_panic(path: &std::path::Path, what: &str) {
+    use std::io::Write;
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // A crash loop must not fill the disk: past 64 KB, start the log again.
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > 64 * 1024) {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{at} v{} {}", env!("CARGO_PKG_VERSION"), what.replace('\n', " | "));
+    }
+}
+
 fn main() {
+    log_panics();
     let mut flags = speech::Options::from_args(std::env::args().skip(1)).unwrap_or_else(|usage| {
         eprintln!("{usage}");
         std::process::exit(2);
@@ -203,5 +230,26 @@ fn main() {
             eprintln!("No sound. Check microphone permission in System Settings.");
             warned = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_panic;
+
+    #[test]
+    fn panics_are_logged_one_per_line_and_the_log_is_capped() {
+        let dir = std::env::temp_dir().join(format!("muman-panic-{}", std::process::id()));
+        let path = dir.join("logs/panic.log");
+        append_panic(&path, "panicked at src/x.rs:1:1:\nboom");
+        append_panic(&path, "second");
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(log.lines().count(), 2, "{log}");
+        assert!(log.contains("boom") && log.ends_with("second\n"));
+        append_panic(&path, &"x".repeat(70_000));
+        append_panic(&path, "after");
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(log.lines().count(), 1, "an oversized log starts again");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
