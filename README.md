@@ -343,7 +343,7 @@ Source layout:
   `logs/conversation.log`, for your own review. It can hold private things you
   say aloud. It keeps about the last 2 MB (`conversation.log` and one older `conversation.log.1`);
   older text is discarded. Turn it off with `MUMAN_LOG=off`, or delete the `logs` folder.
-- **Crash log:** if muman crashes, the reason (a message and a source line, no speech) is
+- **Crash log:** if muman crashes, the reason (the crash message and source line) is
   appended to `logs/panic.log`. It stays on your Mac, restarts when it passes 64 KB,
   and is deleted with the `logs` folder.
 - **Camera:** pictures are analysed by macOS Vision and never saved or sent, and
