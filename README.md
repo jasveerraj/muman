@@ -221,7 +221,8 @@ Measure them in any image viewer (it shows pixel coordinates), edit, and reload.
 The open-mouth picture must be aligned to the closed one. Without these
 pictures the drawn face needs no numbers.
 
-Handy URL options (open http://127.0.0.1:8765/ in a browser while muman runs):
+Handy URL options (open http://127.0.0.1:8765/ in a browser while muman runs; if another
+program already uses that port, muman picks a free one and prints it as `face: http://127.0.0.1:…`):
 `?lead=-80` moves the lips earlier or later by that many milliseconds (useful
 with Bluetooth audio), `?lips=0.8` scales how far the mouth opens,
 `/2d` shows the drawn face.

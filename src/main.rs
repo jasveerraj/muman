@@ -213,6 +213,7 @@ fn main() {
         eprintln!("no face: {e}");
         std::process::exit(1);
     });
+    eprintln!("face: {url}");
     let mut window = window(&url)
         .map_err(|e| eprintln!("no window ({e}); open {url} in a browser instead"))
         .ok();
