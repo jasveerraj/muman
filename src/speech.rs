@@ -39,11 +39,20 @@ impl Voice {
 
 /// Removes and returns the first complete sentence in `buffer`, if any.
 pub fn next_sentence(buffer: &mut String) -> Option<String> {
+    const CLOSERS: [char; 6] = ['"', '\'', ')', ']', '\u{201d}', '\u{2019}'];
     let end = buffer.char_indices().find_map(|(i, c)| {
-        let after = &buffer[i + c.len_utf8()..];
-        // Punctuation counts only when followed by space, so "3.5" stays whole.
-        let ends = c == '\n' || (".!?".contains(c) && after.starts_with(char::is_whitespace));
-        ends.then_some(i + c.len_utf8())
+        let stop = i + c.len_utf8();
+        if c == '\n' {
+            return Some(stop);
+        }
+        if !".!?".contains(c) {
+            return None;
+        }
+        // Punctuation counts only when followed by space, so "3.5" stays whole. A closing quote or
+        // bracket may sit in between, and belongs to this sentence: He said "hi." Then left.
+        let rest = &buffer[stop..];
+        let closers = rest.len() - rest.trim_start_matches(CLOSERS).len();
+        rest[closers..].starts_with(char::is_whitespace).then_some(stop + closers)
     })?;
     let sentence: String = buffer.drain(..end).collect();
     Some(sentence.trim().to_string())
@@ -236,7 +245,6 @@ pub fn warm_up() {
     }
 }
 
-/// Speaks and returns when finished. Falls back to `say` if the neural voice fails.
 /// Removes the first clause (up to a comma) if it is long enough to say alone.
 /// Used for the opening of a reply, so sound starts sooner.
 pub fn next_clause(buffer: &mut String) -> Option<String> {
@@ -297,6 +305,19 @@ mod tests {
         let mut long = String::from("Water freezes when it gets very cold, usually at");
         assert_eq!(next_clause(&mut long).unwrap(), "Water freezes when it gets very cold,");
         assert_eq!(long.trim(), "usually at");
+    }
+
+    #[test]
+    fn a_closing_quote_stays_with_its_sentence() {
+        let mut text = String::from("He said \"go home.\" Then he left (quietly.) Fine");
+        assert_eq!(next_sentence(&mut text).unwrap(), "He said \"go home.\"");
+        assert_eq!(next_sentence(&mut text).unwrap(), "Then he left (quietly.)");
+        assert_eq!(next_sentence(&mut text), None);
+        // the closing quote may not have arrived yet: wait for it
+        let mut partial = String::from("He said \"go home.");
+        assert_eq!(next_sentence(&mut partial), None);
+        partial.push_str("\" ");
+        assert_eq!(next_sentence(&mut partial).unwrap(), "He said \"go home.\"");
     }
 
     #[test]
