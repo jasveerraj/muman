@@ -484,6 +484,7 @@ fn respond(
     let complete = Cell::new(0);
     let mut first = true;
     let mut queue = |sentence: String, ends: bool| {
+        let sentence = speech::speakable(&sentence);
         if sentence.is_empty() || complete.get() >= limit {
             return;
         }

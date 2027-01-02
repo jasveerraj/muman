@@ -37,6 +37,45 @@ impl Voice {
     }
 }
 
+/// What the voice should say: the text without markdown marks, link addresses or emoji, which
+/// it would otherwise read out ("asterisk asterisk"). Returns an empty string if nothing is left.
+pub fn speakable(text: &str) -> String {
+    // [words](address) -> words
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let link = rest[open..].find("](").and_then(|mid| {
+            let close = rest[open + mid..].find(')')?;
+            Some((open + mid, open + mid + close))
+        });
+        match link {
+            Some((mid, close)) if !rest[open + 1..mid].contains('\n') => {
+                plain.push_str(&rest[..open]);
+                plain.push_str(&rest[open + 1..mid]);
+                rest = &rest[close + 1..];
+            }
+            _ => {
+                plain.push_str(&rest[..=open]);
+                rest = &rest[open + 1..];
+            }
+        }
+    }
+    plain.push_str(rest);
+    let is_emoji = |c: char| matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{FE0F}' | '\u{200D}');
+    let marks: String = plain.chars().filter(|&c| !is_emoji(c) && !matches!(c, '*' | '`' | '~')).collect();
+    // a heading or list mark at the start of a line
+    let unmarked = marks
+        .split('\n')
+        .map(|line| {
+            let line = line.trim_start();
+            let line = line.trim_start_matches('#').trim_start();
+            line.strip_prefix("- ").or_else(|| line.strip_prefix('\u{2022}')).unwrap_or(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    unmarked.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Removes and returns the first complete sentence in `buffer`, if any.
 pub fn next_sentence(buffer: &mut String) -> Option<String> {
     const CLOSERS: [char; 6] = ['"', '\'', ')', ']', '\u{201d}', '\u{2019}'];
@@ -305,6 +344,21 @@ mod tests {
         let mut long = String::from("Water freezes when it gets very cold, usually at");
         assert_eq!(next_clause(&mut long).unwrap(), "Water freezes when it gets very cold,");
         assert_eq!(long.trim(), "usually at");
+    }
+
+    #[test]
+    fn markdown_and_emoji_are_not_read_aloud() {
+        assert_eq!(speakable("This is **really** good, and `cargo` works."), "This is really good, and cargo works.");
+        assert_eq!(speakable("See [the guide](https://example.com/x) now."), "See the guide now.");
+        assert_eq!(speakable("## Plan"), "Plan");
+        assert_eq!(speakable("- first item"), "first item");
+        assert_eq!(speakable("Great job \u{1F389}\u{2728}!"), "Great job !");
+        assert_eq!(speakable("\u{1F642}"), "");
+        assert_eq!(speakable("***"), "");
+        // ordinary speech is left alone
+        for plain in ["Version 3.5 is out, really.", "Use a [bracket] sometimes.", "Tom's 2 + 2 is 4; (ok)?"] {
+            assert_eq!(speakable(plain), plain);
+        }
     }
 
     #[test]
